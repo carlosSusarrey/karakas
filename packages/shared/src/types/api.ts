@@ -106,3 +106,23 @@ export interface CompleteGameResponse {
   game: { id: string; players: { id: string; seat: number }[] };
   createdDecks: { seat: number; deck: { kind: DeckKind; id: string } }[];
 }
+
+/** A seat in a game edit. `gamePlayerId` keeps an existing seat (and its power plays). */
+export interface EditGameSeat extends CompleteGameSeat {
+  gamePlayerId?: string;
+}
+
+/** Replaces a finished game's seats and results in one request. */
+export interface EditGameRequest {
+  totalTurns: number | null;
+  notes?: string | null;
+  playedAt?: string;
+  isDraw: boolean;
+  winnerSeat: number | null;
+  seats: EditGameSeat[];
+}
+
+export interface EditGameResponse {
+  game: { id: string; players: { id: string; seat: number }[] };
+  createdDecks: { seat: number; deck: { kind: DeckKind; id: string } }[];
+}

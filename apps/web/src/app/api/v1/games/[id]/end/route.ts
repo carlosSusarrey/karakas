@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
+import { computePlacements } from "@karakas/shared";
 import { db } from "@/lib/db";
 import { requireAuth } from "@/lib/api-auth";
-import { canModifyGame } from "@/lib/game-permissions";
+import { canEditGame } from "@/lib/game-permissions";
 
+/**
+ * Set a game's winner (or a draw) and recompute placements.
+ * Kept for older mobile builds; new clients use PUT /api/v1/games/:id.
+ */
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -11,7 +16,7 @@ export async function POST(
   if (userId instanceof NextResponse) return userId;
 
   const { id } = await params;
-  const { winnerId, isDraw, totalTurns } = await request.json();
+  const { winnerId, isDraw = false, totalTurns } = await request.json();
 
   const game = await db.game.findUnique({
     where: { id },
@@ -21,68 +26,42 @@ export async function POST(
   if (!game) {
     return NextResponse.json({ error: "Game not found" }, { status: 404 });
   }
-  if (!canModifyGame(game, userId)) {
+  if (!(await canEditGame(game, userId))) {
     return NextResponse.json({ error: "Not allowed to edit this game" }, { status: 403 });
   }
 
-  // Calculate placements from elimination order
-  const eliminated = game.players
-    .filter((p) => p.eliminatedTurn !== null)
-    .sort((a, b) => (a.eliminatedTurn ?? 0) - (b.eliminatedTurn ?? 0));
+  // winnerId may be a GamePlayer id or a user id. The winner always survives.
+  const winnerSeat = isDraw
+    ? null
+    : (() => {
+        const i = game.players.findIndex((p) => p.id === winnerId || (!!winnerId && p.userId === winnerId));
+        return i >= 0 ? i : null;
+      })();
+  const placements = computePlacements(
+    game.players.map((p, seat) => ({
+      seat,
+      eliminatedTurn: seat === winnerSeat ? null : p.eliminatedTurn,
+    })),
+    { winnerSeat, isDraw },
+  );
 
-  const surviving = game.players.filter((p) => p.eliminatedTurn === null);
-
-  // Assign placements: eliminated players get descending placements
-  // (first eliminated = last place)
-  let placement = game.players.length;
-  const updates: Promise<unknown>[] = [];
-
-  for (const player of eliminated) {
-    const isFirst = eliminated[0]?.id === player.id;
-    updates.push(
+  await db.$transaction([
+    ...placements.map((r) =>
       db.gamePlayer.update({
-        where: { id: player.id },
-        data: { placement, isFirstOut: isFirst },
-      })
-    );
-    placement--;
-  }
-
-  // Surviving players
-  if (isDraw) {
-    for (const player of surviving) {
-      updates.push(
-        db.gamePlayer.update({
-          where: { id: player.id },
-          data: { placement: 1, isWinner: false },
-        })
-      );
-    }
-  } else {
-    for (const player of surviving) {
-      const isWinner = player.id === winnerId || player.userId === winnerId;
-      updates.push(
-        db.gamePlayer.update({
-          where: { id: player.id },
-          data: {
-            placement: isWinner ? 1 : placement,
-            isWinner,
-          },
-        })
-      );
-      if (!isWinner) placement--;
-    }
-  }
-
-  // Update game with total turns
-  updates.push(
+        where: { id: game.players[r.seat].id },
+        data: {
+          placement: r.placement,
+          isWinner: r.isWinner,
+          isFirstOut: r.isFirstOut,
+          ...(r.seat === winnerSeat ? { eliminatedTurn: null } : {}),
+        },
+      }),
+    ),
     db.game.update({
       where: { id },
       data: { totalTurns: totalTurns ?? game.totalTurns },
-    })
-  );
-
-  await Promise.all(updates);
+    }),
+  ]);
 
   const updatedGame = await db.game.findUnique({
     where: { id },

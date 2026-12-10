@@ -7,7 +7,6 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
-  Image,
 } from "react-native";
 import { useRouter, Stack, useLocalSearchParams } from "expo-router";
 import Ionicons from "@expo/vector-icons/Ionicons";
@@ -17,7 +16,6 @@ import {
   getStartingLife,
   isCommanderFormat,
   seatsToPlayerSetup,
-  type DeckKind,
   type DeckRef,
   type PendingNewDeck,
   type PlayerSetupData,
@@ -29,6 +27,13 @@ import { apiFetch } from "../../src/lib/api";
 import { clearSetupDraft, loadSetupDraft } from "../../src/lib/setup-draft";
 import { usePodSnap } from "../../src/hooks/use-pod-snap";
 import { QuestionSheet } from "../../src/components/pod-setup/QuestionSheet";
+import {
+  DeckPicker,
+  collectGroupDecks,
+  type ApiDeck,
+  type DeckSummary,
+  type GroupDeck,
+} from "../../src/components/DeckPicker";
 import { colors, spacing, fontSize } from "../../src/constants/theme";
 
 const POPULAR_FORMATS = ["commander", "standard", "modern", "draft", "pioneer"] as const;
@@ -39,16 +44,7 @@ type Playgroup = {
   defaultFormat: string | null;
 };
 
-type ApiDeck = {
-  id: string;
-  name: string;
-  format: string;
-  commander1: string | null;
-  commander2: string | null;
-  bracket: number | null;
-};
-
-type Deck = ApiDeck & { kind: DeckKind; ownerName: string };
+type Deck = GroupDeck;
 
 type PlaygroupMember = {
   id: string;
@@ -83,13 +79,6 @@ type PlayerSlot = {
   source: "member" | "player" | "guest";
 };
 
-/** What a seat card shows for the deck */
-type DeckSummary = {
-  title: string;
-  subtitle?: string;
-  badge?: { text: string; color: string };
-  imageUrl?: string;
-};
 
 const guestSlots = (): PlayerSlot[] =>
   [1, 2, 3, 4].map((i) => ({ key: String(i), name: `Player ${i}`, source: "guest" }));
@@ -114,129 +103,6 @@ function slotFromSetup(p: PlayerSetupData, i: number): PlayerSlot {
     source: p.playgroupPlayerId ? "player" : p.userId ? "member" : "guest",
   };
 }
-
-function DeckPicker({
-  format,
-  ownDecks,
-  allGroupDecks,
-  summary,
-  onSelect,
-}: {
-  format: string;
-  ownDecks: Deck[];
-  allGroupDecks: Deck[];
-  summary: DeckSummary | null;
-  onSelect: (deck: Deck | null) => void;
-}) {
-  const [picking, setPicking] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-
-  const isOwn = (d: Deck) => ownDecks.some((o) => o.id === d.id && o.kind === d.kind);
-  const own = ownDecks.filter((d) => d.format === format);
-  const others = allGroupDecks.filter((d) => d.format === format && !isOwn(d));
-  const choose = (deck: Deck | null) => {
-    onSelect(deck);
-    setPicking(false);
-  };
-
-  if (summary && !picking) {
-    return (
-      <View style={deckStyles.section}>
-        <View style={deckStyles.selected}>
-          {summary.imageUrl && <Image source={{ uri: summary.imageUrl }} style={deckStyles.art} />}
-          <View style={{ flex: 1 }}>
-            <Text style={deckStyles.name} numberOfLines={1}>{summary.title}</Text>
-            {summary.subtitle && summary.subtitle !== summary.title && (
-              <Text style={deckStyles.cmd} numberOfLines={1}>{summary.subtitle}</Text>
-            )}
-            {summary.badge && (
-              <Text style={[deckStyles.badge, { color: summary.badge.color }]}>{summary.badge.text}</Text>
-            )}
-          </View>
-          <Pressable onPress={() => setPicking(true)}>
-            <Text style={deckStyles.change}>Change</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={deckStyles.section}>
-      {own.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={deckStyles.list}>
-            {own.map((deck) => (
-              <Pressable key={`${deck.kind}:${deck.id}`} style={deckStyles.chip} onPress={() => choose(deck)}>
-                <Text style={deckStyles.chipName}>{deck.name}</Text>
-                {deck.commander1 && <Text style={deckStyles.chipCmd} numberOfLines={1}>{deck.commander1}</Text>}
-              </Pressable>
-            ))}
-          </View>
-        </ScrollView>
-      )}
-
-      {others.length > 0 && (
-        <>
-          <Pressable onPress={() => setShowAll(!showAll)} style={deckStyles.browseToggle}>
-            <Text style={deckStyles.browseText}>
-              {showAll ? "Hide other decks" : `Borrow a group deck (${others.length})`}
-            </Text>
-          </Pressable>
-          {showAll && (
-            <View style={deckStyles.allList}>
-              {others.map((deck) => (
-                <Pressable key={`${deck.kind}:${deck.id}`} style={deckStyles.allChip} onPress={() => choose(deck)}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={deckStyles.chipName}>{deck.name}</Text>
-                    {deck.commander1 && <Text style={deckStyles.chipCmd}>{deck.commander1}</Text>}
-                  </View>
-                  <Text style={deckStyles.owner}>{deck.ownerName}</Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-        </>
-      )}
-
-      {own.length === 0 && others.length === 0 && (
-        <Text style={deckStyles.none}>No {FORMAT_LABELS[format as keyof typeof FORMAT_LABELS] ?? format} decks</Text>
-      )}
-
-      {summary && (
-        <View style={deckStyles.pickerActions}>
-          <Pressable onPress={() => choose(null)}>
-            <Text style={deckStyles.change}>No deck</Text>
-          </Pressable>
-          <Pressable onPress={() => setPicking(false)}>
-            <Text style={deckStyles.change}>Cancel</Text>
-          </Pressable>
-        </View>
-      )}
-    </View>
-  );
-}
-
-const deckStyles = StyleSheet.create({
-  section: { marginTop: spacing.sm, marginLeft: spacing.xl },
-  selected: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  art: { width: 56, height: 40, borderRadius: 4, borderWidth: 1, borderColor: colors.border },
-  name: { fontSize: fontSize.md, color: colors.amber, fontWeight: "600" },
-  cmd: { fontSize: fontSize.sm, color: colors.textMuted },
-  badge: { fontSize: fontSize.sm, fontStyle: "italic" },
-  change: { fontSize: fontSize.sm, color: colors.textSecondary },
-  list: { flexDirection: "row", gap: spacing.sm },
-  chip: { backgroundColor: colors.surfaceLight, borderRadius: 6, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, maxWidth: 140 },
-  chipName: { fontSize: fontSize.sm, color: colors.text, fontWeight: "600" },
-  chipCmd: { fontSize: 11, color: colors.textMuted },
-  browseToggle: { marginTop: spacing.xs, paddingVertical: spacing.xs },
-  browseText: { fontSize: fontSize.sm, color: colors.amber },
-  allList: { marginTop: spacing.xs, gap: spacing.xs },
-  allChip: { flexDirection: "row", alignItems: "center", backgroundColor: colors.surfaceLight, borderRadius: 6, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },
-  owner: { fontSize: 11, color: colors.textMuted, fontStyle: "italic" },
-  none: { fontSize: fontSize.sm, color: colors.textMuted, fontStyle: "italic" },
-  pickerActions: { flexDirection: "row", gap: spacing.lg, marginTop: spacing.sm },
-});
 
 export default function GameSetupScreen() {
   const router = useRouter();
@@ -309,18 +175,7 @@ export default function GameSetupScreen() {
   }, [selectedPlaygroupId]);
 
   // Every deck in the group, for borrowing
-  const allGroupDecks = useMemo(() => {
-    const decks: Deck[] = [];
-    for (const m of members) {
-      for (const d of m.user.decks ?? []) decks.push({ ...d, kind: "deck", ownerName: m.user.username });
-    }
-    for (const pp of playgroupPlayers) {
-      for (const d of pp.decks) {
-        decks.push({ ...d, kind: "playgroupPlayerDeck", ownerName: pp.linkedUser?.username ?? pp.name });
-      }
-    }
-    return decks;
-  }, [members, playgroupPlayers]);
+  const allGroupDecks = useMemo(() => collectGroupDecks(members, playgroupPlayers), [members, playgroupPlayers]);
 
   const ownDecksFor = (slot: PlayerSlot): Deck[] => {
     const own: Deck[] = [];
@@ -371,6 +226,7 @@ export default function GameSetupScreen() {
 
   const selectDeck = (playerKey: string, deck: Deck | null) => {
     if (snap.result) {
+      updateSlot(playerKey, { pendingNewDeck: undefined });
       snap.setPlayerDeck(playerKey, deck ? { kind: deck.kind, id: deck.id } : "none");
       return;
     }
@@ -384,7 +240,25 @@ export default function GameSetupScreen() {
     });
   };
 
+  /** A deck typed in by hand; registered for the player when the game is saved. */
+  const createDeck = (playerKey: string, deck: PendingNewDeck) => {
+    // With a photo, stop the matcher assigning this seat a deck; the new deck wins.
+    if (snap.result) snap.setPlayerDeck(playerKey, "none");
+    updateSlot(playerKey, {
+      deck: undefined,
+      deckOwnerName: undefined,
+      pendingNewDeck: deck,
+      commanderUsed1: deck.commander1,
+      commanderUsed2: deck.commander2,
+      bracketUsed: deck.bracket,
+    });
+  };
+
   const deckSummary = (slot: PlayerSlot): DeckSummary | null => {
+    if (slot.pendingNewDeck) {
+      const commanders = [slot.pendingNewDeck.commander1, slot.pendingNewDeck.commander2].filter(Boolean).join(" + ");
+      return { title: slot.pendingNewDeck.name, subtitle: commanders, badge: { text: "New deck", color: colors.amber } };
+    }
     const seat = seatByKey.get(slot.key);
     if (snap.result && seat) {
       const commanders = seat.commanders.join(" + ");
@@ -409,9 +283,6 @@ export default function GameSetupScreen() {
           return null;
       }
     }
-    if (slot.pendingNewDeck) {
-      return { title: slot.pendingNewDeck.name, badge: { text: "New deck", color: colors.amber } };
-    }
     if (slot.deck) {
       const deck = allGroupDecks.find((d) => d.kind === slot.deck!.kind && d.id === slot.deck!.id);
       const borrowed = deck && !ownDecksFor(slot).some((d) => d.id === deck.id && d.kind === deck.kind);
@@ -435,7 +306,22 @@ export default function GameSetupScreen() {
   const handleStart = () => {
     if (playerSlots.length < 2) return;
     const players: PlayerSetupData[] = snap.result
-      ? seatsToPlayerSetup(setupPlayers, snap.result.seats)
+      ? seatsToPlayerSetup(setupPlayers, snap.result.seats).map((p, i) => {
+          // A deck created by hand overrides whatever the photo proposed
+          const nd = playerSlots[i]?.pendingNewDeck;
+          return nd
+            ? {
+                ...p,
+                deckId: undefined,
+                playgroupPlayerDeckId: undefined,
+                deckOwnerName: undefined,
+                pendingNewDeck: nd,
+                commanderUsed1: nd.commander1,
+                commanderUsed2: nd.commander2,
+                bracketUsed: nd.bracket,
+              }
+            : p;
+        })
       : playerSlots.map((p) => ({
           name: p.name.trim() || "Player",
           userId: p.userId,
@@ -599,7 +485,9 @@ export default function GameSetupScreen() {
                 ownDecks={ownDecksFor(slot)}
                 allGroupDecks={allGroupDecks}
                 summary={deckSummary(slot)}
+                canCreate={slot.source !== "guest"}
                 onSelect={(deck) => selectDeck(slot.key, deck)}
+                onCreate={(deck) => createDeck(slot.key, deck)}
               />
 
               {slot.source !== "guest" && (

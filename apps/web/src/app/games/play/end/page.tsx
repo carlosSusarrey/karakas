@@ -105,7 +105,7 @@ export default function EndGameScreen() {
             href={`/games/${saved.gameId}/edit`}
             className="block w-full mt-3 py-3 rounded-xl border border-zinc-700 text-zinc-200 font-semibold hover:bg-zinc-900"
           >
-            Add details or fix result
+            Fix players, decks or result
           </Link>
           <Link
             href={`/games/${saved.gameId}`}

@@ -11,6 +11,7 @@ import {
 import { ShareButton } from "./share-button";
 import { DeleteGameButton } from "./delete-game-button";
 import { Header } from "@/components/header";
+import { canEditGame } from "@/lib/game-permissions";
 
 export default async function GameDetailPage({
   params,
@@ -75,19 +76,8 @@ export default async function GameDetailPage({
 
   const winner = game.players.find((p) => p.isWinner);
   const isDraw = !winner && game.players.every((p) => p.placement === 1);
-  const isCreator = game.createdById === user.id;
-
-  // Check if user is a playgroup member (for delete access)
-  const isPlaygroupMember = game.playgroupId
-    ? (await db.playgroupMember.findUnique({
-        where: {
-          playgroupId_userId: {
-            playgroupId: game.playgroupId,
-            userId: user.id,
-          },
-        },
-      })) !== null
-    : false;
+  // Creator, a registered player in the game, or any playgroup member
+  const canEdit = await canEditGame(game, user.id);
 
   type GamePlayerWithDeck = (typeof game.players)[0];
   type PowerPlayWithPlayer = (typeof game.powerPlays)[0];
@@ -190,7 +180,7 @@ export default async function GameDetailPage({
                   }))}
                   playgroupName={game.playgroup?.name}
                 />
-                {isCreator && (
+                {canEdit && (
                   <Link
                     href={`/games/${id}/edit`}
                     className="text-zinc-400 hover:text-zinc-200 text-sm transition-colors"
@@ -198,7 +188,7 @@ export default async function GameDetailPage({
                     Edit
                   </Link>
                 )}
-                {(isCreator || isPlaygroupMember) && (
+                {canEdit && (
                   <DeleteGameButton
                     gameId={id}
                     redirectTo={game.playgroup ? `/playgroups/${game.playgroup.id}` : "/games"}
@@ -267,6 +257,14 @@ export default async function GameDetailPage({
                             {player.commanderUsed1}
                             {player.commanderUsed2 && ` / ${player.commanderUsed2}`}
                           </div>
+                        )}
+                        {canEdit && (
+                          <Link
+                            href={`/games/${id}/edit?seat=${player.id}`}
+                            className="text-xs text-zinc-500 hover:text-amber-400"
+                          >
+                            Wrong deck?
+                          </Link>
                         )}
                       </div>
                     </div>

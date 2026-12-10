@@ -49,6 +49,9 @@ export type {
   CompleteGameSeat,
   CompleteGamePowerPlay,
   CompleteGameRequest,
+  EditGameSeat,
+  EditGameRequest,
+  EditGameResponse,
   CompleteGameResponse,
 } from "./types/api";
 
@@ -76,6 +79,8 @@ export type { PlacementInput, PlacementResult } from "./game/placements";
 
 export { buildCompleteGameRequest, rematchSetup } from "./game/complete";
 export type { SetupDraft } from "./game/complete";
+export { seatsFromGame, previewPlacements, buildEditGameRequest, savedPlayerName } from "./game/edit";
+export type { EditSeat, SavedGamePlayer } from "./game/edit";
 
 // Photo-based setup: detection types + deck matching
 export type {

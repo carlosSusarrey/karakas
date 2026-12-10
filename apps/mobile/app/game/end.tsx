@@ -106,7 +106,7 @@ export default function EndGameScreen() {
               style={styles.secondaryButton}
               onPress={() => router.replace(`/games/${saved.gameId}/edit`)}
             >
-              <Text style={styles.secondaryText}>Add details or fix result</Text>
+              <Text style={styles.secondaryText}>Fix players, decks or result</Text>
             </Pressable>
           )}
           <Pressable style={styles.doneButton} onPress={() => router.replace("/")}>

@@ -47,12 +47,16 @@ export default function GameDetailScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const [game, setGame] = useState<GameDetail | null>(null);
+  const [canEdit, setCanEdit] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadGame = useCallback(() => {
     setLoading(true);
-    apiFetch<{ game: GameDetail }>(`/api/v1/games/${id}`)
-      .then((data) => setGame(data.game))
+    apiFetch<{ game: GameDetail; canEdit?: boolean }>(`/api/v1/games/${id}`)
+      .then((data) => {
+        setGame(data.game);
+        setCanEdit(data.canEdit ?? false);
+      })
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [id]);
@@ -87,13 +91,14 @@ export default function GameDetailScreen() {
 
   const date = new Date(game.playedAt);
   const sortedPlayers = [...game.players].sort((a, b) => (a.placement ?? 99) - (b.placement ?? 99));
-  const isCreator = user?.id === game.createdBy.id;
+  // Older servers don't send canEdit: fall back to the creator
+  const showEdit = canEdit || user?.id === game.createdBy.id;
 
   return (
     <>
       <Stack.Screen options={{
         title: FORMAT_LABELS[game.format as keyof typeof FORMAT_LABELS] ?? game.format,
-        headerRight: isCreator ? () => (
+        headerRight: showEdit ? () => (
           <View style={{ flexDirection: "row", gap: 16 }}>
             <Pressable onPress={() => router.push(`/(tabs)/games/${id}/edit` as never)}>
               <Ionicons name="pencil" size={20} color={colors.amber} />
@@ -139,6 +144,14 @@ export default function GameDetailScreen() {
               {p.isFirstOut && <Text style={styles.firstOut}>First eliminated</Text>}
               {p.eliminatedTurn && !p.isFirstOut && <Text style={styles.eliminated}>Eliminated turn {p.eliminatedTurn}</Text>}
               {p.bracketUsed && <Text style={styles.bracket}>Bracket {p.bracketUsed}</Text>}
+              {showEdit && (
+                <Pressable
+                  hitSlop={8}
+                  onPress={() => router.push(`/(tabs)/games/${id}/edit?seat=${p.id}` as never)}
+                >
+                  <Text style={styles.fixLink}>Wrong deck?</Text>
+                </Pressable>
+              )}
             </View>
           );
         })}
@@ -181,6 +194,7 @@ export default function GameDetailScreen() {
 }
 
 const styles = StyleSheet.create({
+  fixLink: { fontSize: fontSize.sm, color: colors.textMuted, marginTop: spacing.xs },
   container: { flex: 1, backgroundColor: colors.background, padding: spacing.md },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   muted: { color: colors.textMuted, fontSize: fontSize.lg },

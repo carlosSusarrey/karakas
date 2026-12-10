@@ -9,7 +9,6 @@ import {
   getStartingLife,
   isCommanderFormat,
   seatsToPlayerSetup,
-  type DeckKind,
   type DeckRef,
   type PendingNewDeck,
   type PlayerSetupData,
@@ -21,22 +20,21 @@ import { useGame } from "@/contexts/game-context";
 import { usePodSnap } from "@/components/pod-setup/use-pod-snap";
 import { QuestionSheet } from "@/components/pod-setup/question-sheet";
 import { clearSetupDraft } from "@/lib/setup-draft";
+import {
+  BADGE_TONES,
+  DeckChooser,
+  collectGroupDecks,
+  type ApiDeck,
+  type DeckSummary,
+  type GroupDeck,
+} from "@/components/game/deck-chooser";
 
 const POPULAR_FORMATS = ["commander", "standard", "modern", "draft", "pioneer"] as const;
 const PALETTE = ["#b91c1c", "#1d4ed8", "#15803d", "#7e22ce", "#b45309", "#0e7490"];
 
 type Playgroup = { id: string; name: string; defaultFormat: string | null };
 
-type ApiDeck = {
-  id: string;
-  name: string;
-  format: string;
-  commander1: string | null;
-  commander2: string | null;
-  bracket: number | null;
-};
-
-type Deck = ApiDeck & { kind: DeckKind; ownerName: string };
+type Deck = GroupDeck;
 
 type PlaygroupMember = {
   id: string;
@@ -65,13 +63,6 @@ type PlayerSlot = {
   source: "member" | "player" | "guest";
 };
 
-/** What a seat card shows for the deck */
-type DeckSummary = {
-  title: string;
-  subtitle?: string;
-  badge?: { text: string; tone: "blue" | "amber" | "zinc" };
-  imageUrls?: string[];
-};
 
 const guestSlots = (): PlayerSlot[] =>
   [1, 2, 3, 4].map((i) => ({ key: String(i), name: `Player ${i}`, source: "guest" }));
@@ -161,18 +152,7 @@ export function SetupForm({
       .finally(() => setLoading(false));
   }, [selectedPlaygroupId]);
 
-  const allGroupDecks = useMemo(() => {
-    const decks: Deck[] = [];
-    for (const m of members) {
-      for (const d of m.user.decks ?? []) decks.push({ ...d, kind: "deck", ownerName: m.user.username });
-    }
-    for (const pp of playgroupPlayers) {
-      for (const d of pp.decks) {
-        decks.push({ ...d, kind: "playgroupPlayerDeck", ownerName: pp.linkedUser?.username ?? pp.name });
-      }
-    }
-    return decks;
-  }, [members, playgroupPlayers]);
+  const allGroupDecks = useMemo(() => collectGroupDecks(members, playgroupPlayers), [members, playgroupPlayers]);
 
   const ownDecksFor = (slot: PlayerSlot): Deck[] => {
     const own: Deck[] = [];
@@ -224,6 +204,7 @@ export function SetupForm({
 
   const selectDeck = (slotKey: string, deck: Deck | null) => {
     if (snap.result) {
+      updateSlot(slotKey, { pendingNewDeck: undefined });
       snap.setPlayerDeck(slotKey, deck ? { kind: deck.kind, id: deck.id } : "none");
       return;
     }
@@ -237,7 +218,25 @@ export function SetupForm({
     });
   };
 
+  /** A deck typed in by hand; registered for the player when the game is saved. */
+  const createDeck = (slotKey: string, deck: PendingNewDeck) => {
+    // With a photo, stop the matcher assigning this seat a deck; the new deck wins.
+    if (snap.result) snap.setPlayerDeck(slotKey, "none");
+    updateSlot(slotKey, {
+      deck: undefined,
+      deckOwnerName: undefined,
+      pendingNewDeck: deck,
+      commanderUsed1: deck.commander1,
+      commanderUsed2: deck.commander2,
+      bracketUsed: deck.bracket,
+    });
+  };
+
   const deckSummary = (slot: PlayerSlot): DeckSummary | null => {
+    if (slot.pendingNewDeck) {
+      const commanders = [slot.pendingNewDeck.commander1, slot.pendingNewDeck.commander2].filter(Boolean).join(" + ");
+      return { title: slot.pendingNewDeck.name, subtitle: commanders, badge: { text: "New deck", tone: "amber" } };
+    }
     const seat: SeatProposal | undefined = seatByKey.get(slot.key);
     if (snap.result && seat) {
       const commanders = seat.commanders.join(" + ");
@@ -260,9 +259,6 @@ export function SetupForm({
         default:
           return null;
       }
-    }
-    if (slot.pendingNewDeck) {
-      return { title: slot.pendingNewDeck.name, badge: { text: "New deck", tone: "amber" } };
     }
     if (slot.deck) {
       const deck = allGroupDecks.find((d) => d.kind === slot.deck!.kind && d.id === slot.deck!.id);
@@ -290,7 +286,22 @@ export function SetupForm({
   const handleStart = () => {
     if (playerSlots.length < 2) return;
     const players: PlayerSetupData[] = snap.result
-      ? seatsToPlayerSetup(setupPlayers, snap.result.seats)
+      ? seatsToPlayerSetup(setupPlayers, snap.result.seats).map((p, i) => {
+          // A deck created by hand overrides whatever the photo proposed
+          const nd = playerSlots[i]?.pendingNewDeck;
+          return nd
+            ? {
+                ...p,
+                deckId: undefined,
+                playgroupPlayerDeckId: undefined,
+                deckOwnerName: undefined,
+                pendingNewDeck: nd,
+                commanderUsed1: nd.commander1,
+                commanderUsed2: nd.commander2,
+                bracketUsed: nd.bracket,
+              }
+            : p;
+        })
       : playerSlots.map((p) => ({
           name: p.name.trim() || "Player",
           userId: p.userId,
@@ -400,6 +411,7 @@ export function SetupForm({
                 onNameChange={(name) => updateSlot(slot.key, { name })}
                 onRemove={() => removePlayer(slot.key)}
                 onSelectDeck={(d) => selectDeck(slot.key, d)}
+                onCreateDeck={(d) => createDeck(slot.key, d)}
               />
             ))}
           </div>
@@ -563,12 +575,6 @@ function chipClass(active: boolean) {
   ].join(" ");
 }
 
-const BADGE_TONES = {
-  blue: "text-blue-400",
-  amber: "text-amber-400",
-  zinc: "text-zinc-400",
-} as const;
-
 function PlayerCard({
   slot,
   color,
@@ -579,6 +585,7 @@ function PlayerCard({
   onNameChange,
   onRemove,
   onSelectDeck,
+  onCreateDeck,
 }: {
   slot: PlayerSlot;
   color: string;
@@ -589,6 +596,7 @@ function PlayerCard({
   onNameChange: (name: string) => void;
   onRemove: () => void;
   onSelectDeck: (d: Deck | null) => void;
+  onCreateDeck: (d: PendingNewDeck) => void;
 }) {
   const [picking, setPicking] = useState(false);
 
@@ -642,8 +650,13 @@ function PlayerCard({
           ownDecks={ownDecks}
           allGroupDecks={allGroupDecks}
           canCancel={!!summary}
+          canCreate={slot.source !== "guest"}
           onSelect={(d) => {
             onSelectDeck(d);
+            setPicking(false);
+          }}
+          onCreate={(d) => {
+            onCreateDeck(d);
             setPicking(false);
           }}
           onCancel={() => setPicking(false)}
@@ -652,96 +665,6 @@ function PlayerCard({
 
       {slot.source !== "guest" && (
         <div className="text-xs text-zinc-500 mt-2 ml-6">{slot.source === "member" ? "Member" : "Player"}</div>
-      )}
-    </div>
-  );
-}
-
-function DeckChooser({
-  format,
-  ownDecks,
-  allGroupDecks,
-  canCancel,
-  onSelect,
-  onCancel,
-}: {
-  format: string;
-  ownDecks: Deck[];
-  allGroupDecks: Deck[];
-  canCancel: boolean;
-  onSelect: (deck: Deck | null) => void;
-  onCancel: () => void;
-}) {
-  const [showAll, setShowAll] = useState(false);
-  const isOwn = (d: Deck) => ownDecks.some((o) => o.id === d.id && o.kind === d.kind);
-  const own = ownDecks.filter((d) => d.format === format);
-  const others = allGroupDecks.filter((d) => d.format === format && !isOwn(d));
-
-  return (
-    <div className="mt-3 ml-6">
-      {own.length > 0 && (
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {own.map((deck) => (
-            <button
-              key={`${deck.kind}:${deck.id}`}
-              type="button"
-              onClick={() => onSelect(deck)}
-              className="bg-zinc-800 rounded px-2 py-1 max-w-[160px] text-left hover:bg-zinc-700 shrink-0"
-            >
-              <div className="text-zinc-100 text-sm font-semibold truncate">{deck.name}</div>
-              {deck.commander1 && <div className="text-xs text-zinc-500 truncate">{deck.commander1}</div>}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {others.length > 0 && (
-        <>
-          <button
-            type="button"
-            onClick={() => setShowAll(!showAll)}
-            className="text-amber-500 text-sm mt-2 hover:underline"
-          >
-            {showAll ? "Hide other decks" : `Borrow a group deck (${others.length})`}
-          </button>
-          {showAll && (
-            <div className="space-y-1 mt-2">
-              {others.map((deck) => (
-                <button
-                  key={`${deck.kind}:${deck.id}`}
-                  type="button"
-                  onClick={() => onSelect(deck)}
-                  className="block w-full bg-zinc-800 rounded px-2 py-1.5 text-left hover:bg-zinc-700"
-                >
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1">
-                      <div className="text-zinc-100 text-sm font-semibold">{deck.name}</div>
-                      {deck.commander1 && <div className="text-xs text-zinc-500">{deck.commander1}</div>}
-                    </div>
-                    <div className="text-xs text-zinc-500 italic">{deck.ownerName}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
-      {own.length === 0 && others.length === 0 && (
-        <div className="text-xs text-zinc-500 italic">
-          No {FORMAT_LABELS[format as keyof typeof FORMAT_LABELS] ?? format} decks
-        </div>
-      )}
-
-      {canCancel && (
-        <div className="flex gap-4 mt-2">
-          <button type="button" onClick={() => onSelect(null)} className="text-xs text-zinc-400 hover:text-zinc-100">
-            No deck
-          </button>
-          <button type="button" onClick={onCancel} className="text-xs text-zinc-400 hover:text-zinc-100">
-            Cancel
-          </button>
-        </div>
       )}
     </div>
   );

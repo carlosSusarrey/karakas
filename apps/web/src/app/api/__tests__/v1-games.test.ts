@@ -8,9 +8,9 @@ vi.mock('@/lib/api-auth', () => ({
 const tx = {
   deck: { create: vi.fn() },
   playgroupPlayerDeck: { create: vi.fn() },
-  game: { create: vi.fn() },
-  gamePlayer: { create: vi.fn() },
-  powerPlay: { create: vi.fn() },
+  game: { create: vi.fn(), update: vi.fn() },
+  gamePlayer: { create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
+  powerPlay: { create: vi.fn(), updateMany: vi.fn() },
 }
 
 vi.mock('@/lib/db', () => ({
@@ -43,7 +43,7 @@ import { loadCandidates } from '@/lib/pod-candidates'
 import { resetRateLimits } from '@/lib/rate-limit'
 import { POST as completeGame } from '../v1/games/complete/route'
 import { POST as endGame } from '../v1/games/[id]/end/route'
-import { PATCH as patchGame } from '../v1/games/[id]/route'
+import { PATCH as patchGame, PUT as putGame, DELETE as deleteGame } from '../v1/games/[id]/route'
 import { POST as detect } from '../v1/games/setup/detect/route'
 
 function jsonRequest(url: string, body: unknown, method = 'POST') {
@@ -60,7 +60,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetRateLimits()
   vi.mocked(requireAuth).mockResolvedValue('u1')
-  vi.mocked(db.$transaction).mockImplementation(((fn: (t: typeof tx) => unknown) => fn(tx)) as never)
+  vi.mocked(db.$transaction).mockImplementation(((arg: unknown) =>
+    typeof arg === 'function' ? (arg as (t: typeof tx) => unknown)(tx) : Promise.all(arg as unknown[])) as never)
   let gpCount = 0
   tx.game.create.mockResolvedValue({ id: 'game1' })
   tx.gamePlayer.create.mockImplementation(async ({ data }: { data: { userId: string | null } }) => ({
@@ -223,6 +224,24 @@ describe('game edit permissions', () => {
     expect(db.game.update).not.toHaveBeenCalled()
   })
 
+  it('lets a playgroup member who did not play edit the game', async () => {
+    vi.mocked(db.game.findUnique).mockResolvedValue({ ...game, playgroupId: 'pg1' } as never)
+    vi.mocked(db.playgroupMember.findUnique).mockResolvedValue({ id: 'm1' } as never)
+    vi.mocked(db.game.update).mockResolvedValue({ id: 'g1' } as never)
+    const res = await patchGame(
+      jsonRequest('http://localhost/api/v1/games/g1', { notes: 'hi' }, 'PATCH'),
+      params('g1')
+    )
+    expect(res.status).toBe(200)
+  })
+
+  it('blocks deleting a game you have nothing to do with', async () => {
+    vi.mocked(db.game.findUnique).mockResolvedValue({ ...game, playgroupId: 'pg1' } as never)
+    vi.mocked(db.playgroupMember.findUnique).mockResolvedValue(null)
+    const res = await deleteGame(new NextRequest('http://localhost/api/v1/games/g1', { method: 'DELETE' }), params('g1'))
+    expect(res.status).toBe(403)
+  })
+
   it('lets a player edit the game', async () => {
     vi.mocked(db.game.findUnique).mockResolvedValue({ ...game, players: [{ userId: 'u1' }] } as never)
     vi.mocked(db.game.update).mockResolvedValue({ id: 'g1' } as never)
@@ -231,6 +250,158 @@ describe('game edit permissions', () => {
       params('g1')
     )
     expect(res.status).toBe(200)
+  })
+})
+
+describe('POST /api/v1/games/:id/end', () => {
+  it('can crown a player who had an elimination turn and clears the old winner', async () => {
+    vi.mocked(db.game.findUnique).mockResolvedValue({
+      id: 'g1',
+      createdById: 'u1',
+      playgroupId: null,
+      totalTurns: 8,
+      players: [
+        { id: 'gp1', userId: 'u1', eliminatedTurn: null, isWinner: true },
+        { id: 'gp2', userId: 'u2', eliminatedTurn: 6, isWinner: false },
+        { id: 'gp3', userId: null, eliminatedTurn: 3, isWinner: false },
+      ],
+    } as never)
+    vi.mocked(db.gamePlayer.update).mockImplementation(((a: unknown) => a) as never)
+    vi.mocked(db.game.update).mockImplementation(((a: unknown) => a) as never)
+
+    const res = await endGame(jsonRequest('http://localhost/api/v1/games/g1/end', { winnerId: 'gp2' }), params('g1'))
+    expect(res.status).toBe(200)
+    const updates = Object.fromEntries(
+      vi.mocked(db.gamePlayer.update).mock.calls.map((c) => [c[0].where.id, c[0].data])
+    )
+    expect(updates.gp2).toMatchObject({ placement: 1, isWinner: true, eliminatedTurn: null })
+    expect(updates.gp1).toMatchObject({ placement: 2, isWinner: false })
+    expect(updates.gp3).toMatchObject({ placement: 3, isFirstOut: true })
+  })
+})
+
+describe('PUT /api/v1/games/:id', () => {
+  const url = 'http://localhost/api/v1/games/g1'
+  const existing = {
+    id: 'g1',
+    createdById: 'u1',
+    playgroupId: 'pg1',
+    format: 'commander',
+    players: [
+      { id: 'gp1', userId: 'u1' },
+      { id: 'gp2', userId: 'u2' },
+      { id: 'gp3', userId: null },
+    ],
+  }
+
+  beforeEach(() => {
+    vi.mocked(db.game.findUnique).mockResolvedValue(existing as never)
+    vi.mocked(db.playgroupMember.findMany).mockResolvedValue([{ userId: 'u1' }, { userId: 'u2' }, { userId: 'u3' }] as never)
+    vi.mocked(db.playgroupPlayer.findMany).mockResolvedValue([{ id: 'pp1' }] as never)
+    tx.gamePlayer.create.mockResolvedValue({ id: 'gp-new', userId: 'u3' })
+  })
+
+  it('changes decks, swaps players, adds a new deck and removes a seat in one transaction', async () => {
+    vi.mocked(db.deck.findMany).mockResolvedValue([
+      { id: 'd2', commander1: 'Shanid, Sleepers\' Scourge', commander2: null, bracket: 3 },
+    ] as never)
+
+    const res = await putGame(
+      jsonRequest(url, {
+        totalTurns: 10,
+        notes: '  close one ',
+        isDraw: false,
+        winnerSeat: 1,
+        seats: [
+          // gp1 now holds u2 and gp2 holds u1: a swap
+          { seat: 0, gamePlayerId: 'gp1', userId: 'u2', deck: { kind: 'deck', id: 'd2' }, eliminatedTurn: 5 },
+          { seat: 1, gamePlayerId: 'gp2', userId: 'u1', pendingNewDeck: { name: 'Toph', commander1: 'Toph, Hardheaded Teacher' } },
+          { seat: 2, userId: 'u3', eliminatedTurn: 2 },
+        ],
+      }, 'PUT'),
+      params('g1')
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.createdDecks).toEqual([{ seat: 1, deck: { kind: 'deck', id: 'new-deck' } }])
+    expect(body.game.players).toEqual([
+      { id: 'gp1', seat: 0 },
+      { id: 'gp2', seat: 1 },
+      { id: 'gp-new', seat: 2 },
+    ])
+
+    // gp3 was left out
+    expect(tx.gamePlayer.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['gp3'] } } })
+    // users cleared before reassigning so the unique (gameId, userId) never collides
+    const updates = tx.gamePlayer.update.mock.calls.map((c) => c[0])
+    expect(updates.slice(0, 2)).toEqual([
+      { where: { id: 'gp1' }, data: { userId: null } },
+      { where: { id: 'gp2' }, data: { userId: null } },
+    ])
+    expect(updates[2]).toMatchObject({
+      where: { id: 'gp1' },
+      data: { userId: 'u2', deckId: 'd2', commanderUsed1: 'Shanid, Sleepers\' Scourge', placement: 2, isWinner: false },
+    })
+    expect(updates[3]).toMatchObject({
+      where: { id: 'gp2' },
+      data: { userId: 'u1', deckId: 'new-deck', commanderUsed1: 'Toph, Hardheaded Teacher', placement: 1, isWinner: true },
+    })
+    expect(tx.gamePlayer.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ gameId: 'g1', userId: 'u3', placement: 3, isFirstOut: true }),
+    })
+    expect(tx.deck.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: 'u1', playgroupId: 'pg1', commander1: 'Toph, Hardheaded Teacher' }),
+    })
+    expect(tx.powerPlay.updateMany).toHaveBeenCalledWith({ where: { gamePlayerId: 'gp1' }, data: { userId: 'u2' } })
+    expect(tx.game.update).toHaveBeenCalledWith({
+      where: { id: 'g1' },
+      data: { totalTurns: 10, notes: 'close one' },
+    })
+  })
+
+  it('rejects a gamePlayerId from another game', async () => {
+    const res = await putGame(
+      jsonRequest(url, {
+        totalTurns: 3,
+        isDraw: false,
+        winnerSeat: 0,
+        seats: [
+          { seat: 0, gamePlayerId: 'gp1', userId: 'u1' },
+          { seat: 1, gamePlayerId: 'other', userId: 'u2' },
+        ],
+      }, 'PUT'),
+      params('g1')
+    )
+    expect(res.status).toBe(400)
+    expect(tx.gamePlayer.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects the same player in two seats', async () => {
+    const res = await putGame(
+      jsonRequest(url, {
+        totalTurns: 3,
+        isDraw: false,
+        winnerSeat: 0,
+        seats: [
+          { seat: 0, gamePlayerId: 'gp1', userId: 'u1' },
+          { seat: 1, gamePlayerId: 'gp2', userId: 'u1' },
+        ],
+      }, 'PUT'),
+      params('g1')
+    )
+    expect(res.status).toBe(400)
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('is blocked for people outside the game and playgroup', async () => {
+    vi.mocked(requireAuth).mockResolvedValue('stranger')
+    vi.mocked(db.playgroupMember.findUnique).mockResolvedValue(null)
+    const res = await putGame(
+      jsonRequest(url, { totalTurns: 3, isDraw: true, winnerSeat: null, seats: [] }, 'PUT'),
+      params('g1')
+    )
+    expect(res.status).toBe(403)
   })
 })
 
