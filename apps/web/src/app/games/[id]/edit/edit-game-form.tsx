@@ -540,6 +540,9 @@ function SeatCard({
 
       {overriding && showCommanders && (
         <div className="mt-3 ml-6 grid gap-3 sm:grid-cols-2 bg-zinc-950/60 border border-zinc-800 rounded-lg p-3">
+          <p className="sm:col-span-2 text-xs text-zinc-400">
+            For when they used this deck but led with a different commander. The game still counts for the deck.
+          </p>
           <div>
             <label htmlFor={`cmd1-${seat.key}`} className="block text-xs text-zinc-500 mb-1">
               Commander played
@@ -584,21 +587,31 @@ function SeatCard({
               </select>
             </div>
           )}
-          {deckCommanders && (
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-4">
             <button
               type="button"
-              onClick={() =>
-                onCommanders({
-                  commanderUsed1: deckCommanders.commander1 ?? undefined,
-                  commanderUsed2: deckCommanders.commander2 ?? undefined,
-                  bracketUsed: deckCommanders.bracket ?? undefined,
-                })
-              }
-              className="self-end text-left text-xs text-zinc-400 hover:text-zinc-100 py-2"
+              onClick={() => setOverriding(false)}
+              className="px-4 py-2 rounded-lg bg-zinc-700 text-zinc-100 text-sm font-semibold hover:bg-zinc-600"
             >
-              Reset to the deck&apos;s commanders
+              Done
             </button>
-          )}
+            {deckCommanders && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCommanders({
+                    commanderUsed1: deckCommanders.commander1 ?? undefined,
+                    commanderUsed2: deckCommanders.commander2 ?? undefined,
+                    bracketUsed: deckCommanders.bracket ?? undefined,
+                  });
+                  setOverriding(false);
+                }}
+                className="text-sm text-zinc-400 hover:text-zinc-100 py-2"
+              >
+                Undo, use the deck&apos;s commander
+              </button>
+            )}
+          </div>
         </div>
       )}
 
